@@ -12,9 +12,11 @@
 (define-constant err-milestone-not-reached (err u106))
 (define-constant err-already-evolved (err u107))
 (define-constant err-invalid-price (err u108))
+(define-constant err-invalid-royalty (err u109))
 
 (define-data-var last-token-id uint u0)
 (define-data-var last-film-id uint u0)
+(define-data-var default-royalty-percentage uint u5)
 
 (define-map token-uri uint (string-ascii 256))
 (define-map token-film uint uint)
@@ -45,6 +47,9 @@
     price: uint,
     seller: principal
 })
+
+(define-map film-royalty-percentage uint uint)
+(define-map accumulated-royalties principal uint)
 
 (define-read-only (get-last-token-id)
     (var-get last-token-id)
@@ -80,6 +85,14 @@
 
 (define-read-only (get-listing (token-id uint))
     (map-get? marketplace token-id)
+)
+
+(define-read-only (get-film-royalty-percentage (film-id uint))
+    (default-to (var-get default-royalty-percentage) (map-get? film-royalty-percentage film-id))
+)
+
+(define-read-only (get-accumulated-royalties (owner principal))
+    (default-to u0 (map-get? accumulated-royalties owner))
 )
 
 (define-read-only (can-evolve (token-id uint))
@@ -216,9 +229,17 @@
         (listing (unwrap! (get-listing token-id) err-listing-not-found))
         (price (get price listing))
         (seller (get seller listing))
+        (token-meta (unwrap! (get-token-metadata token-id) err-nft-not-found))
+        (film-id (get film-id token-meta))
+        (royalty-pct (get-film-royalty-percentage film-id))
+        (royalty-amount (/ (* price royalty-pct) u100))
+        (seller-amount (- price royalty-amount))
+        (current-royalties (get-accumulated-royalties contract-owner))
     )
-    (try! (stx-transfer? price tx-sender seller))
+    (try! (stx-transfer? seller-amount tx-sender seller))
+    (try! (stx-transfer? royalty-amount tx-sender contract-owner))
     (try! (nft-transfer? film-poster token-id seller tx-sender))
+    (map-set accumulated-royalties contract-owner (+ current-royalties royalty-amount))
     (map-delete marketplace token-id)
     (ok true)
     )
@@ -261,6 +282,28 @@
         (if (is-eq evolution-stage u2) 
             { box-office: u1000000, critics-score: u70, awards: u3, audience: u85 }
             { box-office: u0, critics-score: u0, awards: u0, audience: u0 }))
+)
+
+(define-public (set-film-royalty-percentage (film-id uint) (percentage uint))
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (is-some (get-film film-id)) err-film-not-found)
+        (asserts! (<= percentage u100) err-invalid-royalty)
+        (map-set film-royalty-percentage film-id percentage)
+        (ok true)
+    )
+)
+
+(define-public (withdraw-royalties)
+    (let (
+        (royalty-balance (get-accumulated-royalties contract-owner))
+    )
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (> royalty-balance u0) err-invalid-price)
+        (try! (stx-transfer? royalty-balance (as-contract tx-sender) contract-owner))
+        (map-set accumulated-royalties contract-owner u0)
+        (ok royalty-balance)
+    )
 )
 
 (define-read-only (get-contract-info)
